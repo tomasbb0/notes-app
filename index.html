@@ -3522,13 +3522,49 @@
         insertImages(files, imageRange);
         imageRange = null;
       });
+      // iPhone Safari often hands a pasted picture over as a clipboard item
+      // rather than a file, so look in both
+      function clipboardImages(cd) {
+        if (!cd) return [];
+        const files = [...(cd.files || [])].filter((f) => /^image\//.test(f.type));
+        if (files.length) return files;
+        return [...(cd.items || [])]
+          .filter((i) => i.kind === "file" && /^image\//.test(i.type))
+          .map((i) => i.getAsFile())
+          .filter(Boolean);
+      }
       $("editor").addEventListener("paste", (e) => {
-        const files = [...((e.clipboardData && e.clipboardData.files) || [])];
-        if (!files.some((f) => /^image\//.test(f.type))) return;
+        const files = clipboardImages(e.clipboardData);
+        if (!files.length) {
+          // Text or a web page: let it paste, then keep any picture it brought
+          setTimeout(fixLooseImages, 50);
+          return;
+        }
         e.preventDefault();
         rememberCaret();
         insertImages(files, imageRange);
       });
+      // A picture that only lives in this page (blob:) or in Safari's paste
+      // buffer (webkit-fake-url:) disappears on reload: turn it into a saved
+      // JPEG inside the note, or drop it if it can't be read.
+      async function fixLooseImages() {
+        const loose = [...$("editor").querySelectorAll("img")].filter(
+          (im) => !/^(data:image\/|https?:)/i.test(im.getAttribute("src") || ""),
+        );
+        if (!loose.length) return;
+        for (const im of loose) {
+          try {
+            const blob = await (await fetch(im.src)).blob();
+            im.src = await shrinkImage(blob);
+          } catch (e) {
+            im.remove();
+            toast("Couldn't keep that pasted picture: use the image button instead");
+          }
+        }
+        sync();
+        save();
+        updateInfo();
+      }
       $("editor").addEventListener("dragover", (e) => {
         if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault();
       });
@@ -3540,6 +3576,7 @@
         if (document.caretRangeFromPoint) r = document.caretRangeFromPoint(e.clientX, e.clientY);
         insertImages(files, r);
       });
+      $("editor").addEventListener("drop", () => setTimeout(fixLooseImages, 50));
 
       $("linkCancel").addEventListener("click", () => {
         $("linkModal").classList.remove("show");

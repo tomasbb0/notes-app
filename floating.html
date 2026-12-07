@@ -314,6 +314,19 @@
       body.split #media img.fade {
         opacity: 0;
       }
+      #mediaHint {
+        position: absolute;
+        left: 0;
+        right: 0;
+        top: 50%;
+        transform: translateY(-50%);
+        padding: 0 28px;
+        text-align: center;
+        color: #5c5c5c;
+        font-size: 14px;
+        line-height: 1.4;
+        pointer-events: none;
+      }
       body.split #scroller {
         left: 50%;
         padding-left: 18px;
@@ -409,7 +422,7 @@
       <svg viewBox="0 0 16 16"><path d="M8 10.5V14M4.5 10.5h7L10 7V3.5h1v-1H5v1h1V7z" /></svg>
     </button>
     <div id="dot"></div>
-    <div id="media"><img id="mediaImg" alt="" /></div>
+    <div id="media"><img id="mediaImg" alt="" /><div id="mediaHint"></div></div>
     <div id="scroller">
       <div id="text"></div>
       <div id="spacer"></div>
@@ -583,7 +596,7 @@
             if (n.startsWith("on") || n === "contenteditable" || n === "style" || n === "class" || n === "id")
               el.removeAttribute(a.name);
             if (n === "href") el.removeAttribute(a.name);
-            if (n === "src" && !/^(data:image\/|https?:|blob:)/i.test(a.value)) el.removeAttribute(a.name);
+            if (n === "src" && !/^(data:image\/|https?:)/i.test(a.value)) el.removeAttribute(a.name);
           });
         });
         return tpl.content;
@@ -689,6 +702,8 @@
         if (k === shownImg) return;
         shownImg = k;
         const im = $("mediaImg");
+        $("mediaHint").textContent =
+          k < 0 ? "The picture shows up when you reach the text under it." : "";
         if (k < 0) {
           im.classList.add("fade");
           return;
@@ -698,6 +713,7 @@
         setTimeout(() => {
           if (shownImg !== k) return; // moved on again meanwhile
           im.onload = () => im.classList.remove("fade");
+          im.onerror = () => ($("mediaHint").textContent = "This picture couldn't be loaded.");
           im.src = sections[k].src;
           if (im.complete) im.classList.remove("fade");
         }, first ? 0 : 160);
