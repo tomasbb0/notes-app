@@ -289,8 +289,8 @@
       #media {
         display: none;
       }
-      /* Phone on its side: the picture for the part being read on the left,
-         the text on the right */
+      /* Wide screen or window: the picture for the part being read on the
+         left, the text on the right */
       body.split #media {
         display: flex;
         position: fixed;
@@ -668,14 +668,15 @@
         if (t) for (const p of t) p.classList.toggle("said", on);
       }
 
-      // Side by side only on a touch screen held sideways, in a reading mode
+      // Side by side whenever the screen or window is wide (a phone held
+      // sideways, a laptop browser, a widened floating window), in a reading mode
       const landscape = matchMedia("(orientation: landscape)");
       function updateSplit() {
         const on =
           sections.length > 0 &&
           cfg.mode !== "off" &&
-          document.body.classList.contains("touch") &&
-          landscape.matches;
+          landscape.matches &&
+          window.innerWidth >= 560;
         document.body.classList.toggle("split", on);
         if (!on) shownImg = -2;
       }

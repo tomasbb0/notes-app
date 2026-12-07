@@ -585,7 +585,7 @@
       .editor img {
         display: block;
         max-width: 100%;
-        max-height: 60vh;
+        max-height: 320px;
         height: auto;
         margin: 6px 0;
         border-radius: 6px;
@@ -3463,9 +3463,10 @@
       $("fmtLink").addEventListener("click", openLinkModal);
 
       // ── IMAGES IN NOTES ──
-      // Pictures are shrunk to 1600 px on the long side and kept as JPEG inside
-      // the note, so they sync with it without filling storage too fast.
-      const IMG_MAX = 1600;
+      // Every pasted, dropped or picked picture is shrunk to 1280 px on the long
+      // side and kept as JPEG inside the note (a phone photo ends up around
+      // 150–250 KB), so it syncs with the note without filling storage.
+      const IMG_MAX = 1280;
       function shrinkImage(file) {
         return new Promise((resolve, reject) => {
           const url = URL.createObjectURL(file);
@@ -3480,7 +3481,7 @@
             g.fillRect(0, 0, c.width, c.height);
             g.drawImage(im, 0, 0, c.width, c.height);
             URL.revokeObjectURL(url);
-            resolve(c.toDataURL("image/jpeg", 0.8));
+            resolve(c.toDataURL("image/jpeg", 0.75));
           };
           im.onerror = () => {
             URL.revokeObjectURL(url);
