@@ -274,6 +274,64 @@
         display: none;
       }
 
+      /* Images in the note */
+      #text img {
+        display: block;
+        max-width: 100%;
+        max-height: 55vh;
+        height: auto;
+        margin: 0.4em 0;
+        border-radius: 8px;
+      }
+      #text .imgmark {
+        display: none;
+      }
+      #media {
+        display: none;
+      }
+      /* Phone on its side: the picture for the part being read on the left,
+         the text on the right */
+      body.split #media {
+        display: flex;
+        position: fixed;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: 50%;
+        padding: calc(env(safe-area-inset-top) + 10px) 10px 10px
+          calc(env(safe-area-inset-left) + 10px);
+        align-items: center;
+        justify-content: center;
+        background: #000;
+      }
+      body.split #media img {
+        max-width: 100%;
+        max-height: 100%;
+        object-fit: contain;
+        border-radius: 8px;
+        transition: opacity 0.25s ease;
+      }
+      body.split #media img.fade {
+        opacity: 0;
+      }
+      body.split #scroller {
+        left: 50%;
+        padding-left: 18px;
+        padding-right: calc(env(safe-area-inset-right) + 18px);
+      }
+      body.split #bar {
+        left: 50%;
+      }
+      body.split #text img {
+        display: none;
+      }
+      body.split #text .imgmark {
+        display: block;
+        height: 1px;
+        margin: 0.7em 0;
+        background: rgba(255, 255, 255, 0.14);
+      }
+
       /* Phones and tablets: no hover, so the controls stay on screen */
       body.touch #close {
         opacity: 1;
@@ -327,6 +385,22 @@
         font-size: 13px;
         min-height: 16px;
       }
+      /* Sideways the screen is short: one slim row of controls */
+      body.split.touch #bar {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        gap: 6px;
+        padding: 6px 10px calc(env(safe-area-inset-bottom) + 6px) 10px;
+      }
+      body.split.touch #bar button,
+      body.split.touch #bar select {
+        height: 32px;
+        font-size: 14px;
+        padding: 0 10px;
+      }
+      body.split.touch:not(.error) #heard {
+        display: none;
+      }
     </style>
   </head>
   <body data-mode="ai">
@@ -335,6 +409,7 @@
       <svg viewBox="0 0 16 16"><path d="M8 10.5V14M4.5 10.5h7L10 7V3.5h1v-1H5v1h1V7z" /></svg>
     </button>
     <div id="dot"></div>
+    <div id="media"><img id="mediaImg" alt="" /></div>
     <div id="scroller">
       <div id="text"></div>
       <div id="spacer"></div>
@@ -492,6 +567,8 @@
       let scrollTarget = 0;
       let userScrolledAt = 0;
       let lastHtml = null;
+      let sections = []; // { src, start }: each image and the first word below it
+      let shownImg = -2; // -2: not drawn yet, -1: no picture
 
       // ── Rendering the note ──
       function sanitize(html) {
@@ -506,6 +583,7 @@
             if (n.startsWith("on") || n === "contenteditable" || n === "style" || n === "class" || n === "id")
               el.removeAttribute(a.name);
             if (n === "href") el.removeAttribute(a.name);
+            if (n === "src" && !/^(data:image\/|https?:|blob:)/i.test(a.value)) el.removeAttribute(a.name);
           });
         });
         return tpl.content;
@@ -550,6 +628,20 @@
           }
           node.parentNode.replaceChild(frag, node);
         }
+        // Each image owns the text below it, up to the next image
+        sections = [];
+        root.querySelectorAll("img").forEach((img) => {
+          if (!img.getAttribute("src")) return img.remove();
+          const mark = document.createElement("div");
+          mark.className = "imgmark";
+          img.parentNode.insertBefore(mark, img);
+          const next = words.find(
+            (w) => img.compareDocumentPosition(w) & Node.DOCUMENT_POSITION_FOLLOWING,
+          );
+          sections.push({ src: img.getAttribute("src"), start: next ? +next.dataset.i : words.length });
+        });
+        shownImg = -2;
+        updateSplit();
         if (!words.length) {
           const e = document.createElement("div");
           e.id = "empty";
@@ -576,6 +668,40 @@
         if (t) for (const p of t) p.classList.toggle("said", on);
       }
 
+      // Side by side only on a touch screen held sideways, in a reading mode
+      const landscape = matchMedia("(orientation: landscape)");
+      function updateSplit() {
+        const on =
+          sections.length > 0 &&
+          cfg.mode !== "off" &&
+          document.body.classList.contains("touch") &&
+          landscape.matches;
+        document.body.classList.toggle("split", on);
+        if (!on) shownImg = -2;
+      }
+      function showImageFor(n) {
+        if (!document.body.classList.contains("split")) return;
+        let k = -1;
+        for (let i = 0; i < sections.length; i++) if (sections[i].start <= n) k = i;
+        // A section's picture is the one above it, never one further down:
+        // text before the first image shows no picture
+        if (k === shownImg) return;
+        shownImg = k;
+        const im = $("mediaImg");
+        if (k < 0) {
+          im.classList.add("fade");
+          return;
+        }
+        const first = !im.getAttribute("src");
+        im.classList.add("fade");
+        setTimeout(() => {
+          if (shownImg !== k) return; // moved on again meanwhile
+          im.onload = () => im.classList.remove("fade");
+          im.src = sections[k].src;
+          if (im.complete) im.classList.remove("fade");
+        }, first ? 0 : 160);
+      }
+
       function paint(force) {
         const plain = cfg.mode === "off";
         document.body.classList.toggle("plain", plain);
@@ -591,6 +717,7 @@
             if (block) block.classList.add("cur");
             curBlock = block;
           }
+          showImageFor(n);
           if (next && !plain) {
             const sc = $("scroller");
             const top =
@@ -878,6 +1005,7 @@
         document.documentElement.style.setProperty("--size", cfg.fontSize + "px");
         document.body.dataset.mode = cfg.mode;
         $("mode").value = cfg.mode;
+        updateSplit();
         $("speedVal").textContent = cfg.wpm + " wpm";
         requestAnimationFrame(() => paint(true));
       }
@@ -989,7 +1117,10 @@
         },
         { passive: true },
       );
-      window.addEventListener("resize", () => paint(true));
+      window.addEventListener("resize", () => {
+        updateSplit();
+        paint(true);
+      });
       window.addEventListener("beforeunload", stop);
       window.addEventListener("pagehide", stop);
       // A phone that locks or switches app loses the microphone: pause cleanly
