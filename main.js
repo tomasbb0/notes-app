@@ -8,7 +8,7 @@ const {
 } = require("electron");
 const fs = require("fs");
 const path = require("path");
-const { exec } = require("child_process");
+const { exec, execFile } = require("child_process");
 
 let mainWindow;
 const collapsed = new WeakMap(); // window -> its size and limits before collapse
@@ -19,6 +19,58 @@ let quitting = false;
 // active app. macOS jumps to another Space when an app activates, so clicking
 // into a note on top of a full-screen app can no longer pull you away from it.
 const PANEL = process.platform === "darwin" ? { type: "panel" } : {};
+
+// ── APP PREFERENCES ──
+// Small local settings that are not part of the synced notes data.
+function prefsPath() {
+  return path.join(app.getPath("userData"), "prefs.json");
+}
+const PREFS_DEFAULTS = { hideFromCapture: true };
+function readPrefs() {
+  try {
+    return Object.assign(
+      {},
+      PREFS_DEFAULTS,
+      JSON.parse(fs.readFileSync(prefsPath(), "utf8")),
+    );
+  } catch (e) {
+    return Object.assign({}, PREFS_DEFAULTS);
+  }
+}
+let prefs = null; // loaded once the app is ready
+function writePrefs(patch) {
+  prefs = Object.assign(readPrefs(), patch || {});
+  try {
+    fs.writeFileSync(prefsPath(), JSON.stringify(prefs, null, 2));
+  } catch (e) {
+    console.error("Could not save prefs:", e.message);
+  }
+  return prefs;
+}
+
+// A screen recorder only sees pixels, which setContentProtection already
+// blocks. A different kind of tool can read a window's TEXT straight from the
+// macOS Accessibility tree without any screenshot. Chromium only builds that
+// tree for the web contents when something asks for it; disabling it at launch
+// means there is no note text for such a tool to read. This is a startup flag,
+// so it follows the setting as it was at launch and only changes on the next
+// launch — and, while on, it also hides note text from VoiceOver / screen
+// readers. Pixel protection (below) stays live and unaffected.
+try {
+  if (readPrefs().hideFromCapture) {
+    app.commandLine.appendSwitch("disable-renderer-accessibility");
+  }
+} catch (e) {}
+
+// Keep Notes windows out of screenshots and screen recordings (macOS sets
+// the window's sharingType to none). Called on every window we create.
+function applyCaptureProtection(win) {
+  if (!win || win.isDestroyed()) return;
+  win.setContentProtection(!!(prefs || readPrefs()).hideFromCapture);
+}
+function allWindows() {
+  return BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed());
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -40,6 +92,7 @@ function createWindow() {
     },
   });
 
+  applyCaptureProtection(mainWindow);
   mainWindow.loadFile("index.html");
   wireShortcuts(mainWindow);
 
@@ -84,7 +137,7 @@ function wireShortcuts(win) {
 
 // Web hover only runs in the focused window, and Notes usually sits on top of
 // whatever you are working in. Reveal the corner buttons from the real cursor.
-const CORNER = { left: 74, right: 92, height: 38 };
+const CORNER = { left: 74, right: 118, height: 38 };
 function checkCorners() {
   const cursor = screen.getCursorScreenPoint();
   for (const win of [mainWindow, ...openTabWindows()]) {
@@ -150,7 +203,10 @@ function createTabWindow(tab, x, y) {
       preload: path.join(__dirname, "preload.js"),
     },
   });
-  if (mainWindow.isAlwaysOnTop()) applyAlwaysOnTop(win);
+  applyCaptureProtection(win);
+  // Detached windows always float, even over full-screen apps, until their
+  // own pin button (top-right pill) turns it off for that one window.
+  applyAlwaysOnTop(win);
   win.loadFile("index.html", { query: { tab: tab.id } });
   win.once("ready-to-show", () => {
     if (focusOnShow.delete(tab.id)) win.show();
@@ -238,25 +294,58 @@ ipcMain.handle("close-window", (e) => {
 // ── IPC handlers ──
 
 ipcMain.handle("toggle-always-on-top", () => {
+  // Main window only: each detached window has its own pin button
   const current = mainWindow.isAlwaysOnTop();
   if (current) {
-    for (const win of [mainWindow, ...openTabWindows()]) {
-      win.setAlwaysOnTop(false);
-      win.setVisibleOnAllWorkspaces(false);
-    }
+    mainWindow.setAlwaysOnTop(false);
+    mainWindow.setVisibleOnAllWorkspaces(false);
   } else {
     // Re-do dock hide/show to restore accessory process type
     if (process.platform === "darwin") {
       app.dock.hide();
       setTimeout(() => app.dock.show(), 200);
     }
-    for (const win of [mainWindow, ...openTabWindows()]) applyAlwaysOnTop(win);
+    applyAlwaysOnTop(mainWindow);
   }
   return !current;
 });
 
+// Stay-on-top for one detached window, from the pin in its top-right pill
+ipcMain.handle("win-get-on-top", (e) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  return !!win && win.isAlwaysOnTop();
+});
+ipcMain.handle("win-toggle-on-top", (e) => {
+  const win = BrowserWindow.fromWebContents(e.sender);
+  if (!win) return false;
+  // A floating note swaps its whole window (see repinFloatWindow)
+  for (const [id, w] of floatWindows) {
+    if (w === win) return repinFloatWindow(id, win);
+  }
+  if (win.isAlwaysOnTop()) {
+    win.setAlwaysOnTop(false);
+    // Only this window changes: skipping the process transform leaves the
+    // main panel and every other pinned window floating over full screen.
+    win.setVisibleOnAllWorkspaces(false, { skipTransformProcessType: true });
+    return false;
+  }
+  applyAlwaysOnTop(win);
+  return true;
+});
+
 ipcMain.handle("get-always-on-top", () => {
   return mainWindow.isAlwaysOnTop();
+});
+
+ipcMain.handle("get-hide-from-capture", () => !!prefs.hideFromCapture);
+
+ipcMain.handle("set-hide-from-capture", (e, on) => {
+  if (BrowserWindow.fromWebContents(e.sender) !== mainWindow) {
+    return !!prefs.hideFromCapture;
+  }
+  writePrefs({ hideFromCapture: !!on });
+  for (const win of allWindows()) applyCaptureProtection(win);
+  return !!prefs.hideFromCapture;
 });
 
 ipcMain.handle("collapse", (e) => {
@@ -660,6 +749,7 @@ ipcMain.handle("note-to-tasks", async (e, text) => {
 // ── FLOATING NOTE (teleprompter) ──
 const floatWindows = new Map(); // note id -> BrowserWindow
 const floatNotes = new Map(); // note id -> { id, title, html }
+const floatUnpinned = new Set(); // note ids whose window has stay-on-top off
 
 function tpConfigPath() {
   return path.join(app.getPath("userData"), "teleprompter.json");
@@ -737,9 +827,106 @@ async function mintRealtimeSecret(cfg, hint) {
   }
 }
 
-function createFloatWindow(note) {
+// macOS shows a panel on every Space, full-screen ones included, and nothing
+// set on it afterwards takes it off them. A plain window never appears over a
+// full-screen app. So the pin swaps the note's window for one of the other
+// kind, in the same place and at the same point in the text.
+async function repinFloatWindow(id, old) {
+  const pinned = floatUnpinned.has(id); // the state we are switching TO
+  if (pinned) floatUnpinned.delete(id);
+  else floatUnpinned.add(id);
+  let resume = null;
+  try {
+    resume = await old.webContents.executeJavaScript(
+      "({ at: Math.floor(said) || 0, playing: !!playing, scroll: document.getElementById('scroller').scrollTop })",
+    );
+  } catch (e) {}
+  const note = floatNotes.get(id) || { id };
+  createFloatWindow(note, { replace: old, resume });
+  return pinned;
+}
+
+// Is the Space on screen right now a full-screen one? Electron cannot tell, so
+// this asks macOS through its built-in script runner (about a tenth of a
+// second). Resolves true, false, or null when it could not find out.
+const SPACE_SCRIPT = `
+ObjC.import("CoreGraphics");
+ObjC.bindFunction("CGSMainConnectionID", ["int", []]);
+ObjC.bindFunction("CGSCopyManagedDisplaySpaces", ["id", ["int"]]);
+const ds = ObjC.deepUnwrap($.CGSCopyManagedDisplaySpaces($.CGSMainConnectionID()));
+const d = ds.find((x) => x["Display Identifier"] === "Main") || ds[0];
+String(d["Current Space"].type);`;
+function onFullScreenSpace() {
+  return new Promise((resolve) => {
+    if (process.platform !== "darwin") return resolve(false);
+    execFile(
+      "/usr/bin/osascript",
+      ["-l", "JavaScript", "-e", SPACE_SCRIPT],
+      { timeout: 1500 },
+      (err, out) => resolve(err ? null : String(out).trim() === "4"),
+    );
+  });
+}
+
+// Unpinned floating notes waiting, hidden, for you to reach a desktop. Showing
+// a normal window while you are in a full-screen app makes macOS jump to the
+// desktop that window lands on, so it is only shown once you are on one.
+const waitingFloats = new Set();
+function watchForDesktop() {
+  if (process.platform !== "darwin") return;
+  systemPreferences.subscribeWorkspaceNotification(
+    "NSWorkspaceActiveSpaceDidChangeNotification",
+    async () => {
+      if (!waitingFloats.size) return;
+      if (await onFullScreenSpace()) return;
+      for (const w of waitingFloats) {
+        if (w.isDestroyed()) continue;
+        w.showInactive();
+        w.webContents.executeJavaScript("floatSync()").catch(() => {});
+      }
+      waitingFloats.clear();
+    },
+  );
+}
+// Copies the reading position from one floating note window to another, at
+// the last moment before they trade places.
+async function syncFloat(from, to) {
+  try {
+    const s = await from.webContents.executeJavaScript(
+      "({ said, target: scrollTarget, scroll: document.getElementById('scroller').scrollTop })",
+    );
+    await to.webContents.executeJavaScript(`floatSync(${JSON.stringify(s)})`);
+  } catch (e) {}
+}
+// The last step of a swap. The new window has been on screen all along, in
+// place and fully drawn, but at 1% opacity, so neither it nor its shadow can
+// be seen. Three things keep the trade invisible (each measured frame by
+// frame on a screen recording):
+// - both opacities change back to back, so they land in the same frame;
+// - the new window takes the keyboard in that same step, because macOS draws
+//   a lighter shadow around a window that does not have it;
+// - the old window is only closed afterwards. Closing takes effect at once, a
+//   frame before an opacity change does, and that frame showed as a flicker.
+const GHOST = 0.01;
+function handOver(old, win) {
+  if (win.isDestroyed()) return;
+  win.setOpacity(1);
+  if (!old || old.isDestroyed()) return win.focus();
+  old.setOpacity(0);
+  old.setIgnoreMouseEvents(true);
+  win.focus();
+  old.webContents.executeJavaScript("stop()").catch(() => {}); // free the mic
+  setTimeout(() => {
+    if (!old.isDestroyed()) old.destroy();
+  }, 200);
+}
+
+function createFloatWindow(note, swap) {
+  const replace = swap && swap.replace;
+  const pinned = !floatUnpinned.has(note.id);
   const existing = floatWindows.get(note.id);
-  if (existing && !existing.isDestroyed()) {
+  if (!replace && existing && !existing.isDestroyed()) {
+    waitingFloats.delete(existing);
     existing.show();
     existing.focus();
     existing.webContents.send("float-note", note);
@@ -756,7 +943,8 @@ function createFloatWindow(note) {
     width: w,
     height: h,
   };
-  if (cfg.bounds && cfg.bounds.width) {
+  if (replace) bounds = replace.getBounds();
+  else if (cfg.bounds && cfg.bounds.width) {
     const b = cfg.bounds;
     const onScreen = screen
       .getAllDisplays()
@@ -770,8 +958,13 @@ function createFloatWindow(note) {
     if (onScreen) bounds = b;
   }
   // Cascade when several floating notes are open
-  const offset = floatWindows.size * 24;
+  const offset = replace ? 0 : floatWindows.size * 24;
   const win = new BrowserWindow({
+    // Only a panel can sit on top of another app's full-screen Space
+    ...(pinned ? PANEL : {}),
+    // A replacement stays invisible until it takes over, see handOver
+    opacity: replace ? GHOST : 1,
+    acceptFirstMouse: true,
     x: bounds.x + offset,
     y: bounds.y + offset,
     width: bounds.width,
@@ -780,7 +973,7 @@ function createFloatWindow(note) {
     minHeight: 70,
     frame: false,
     hasShadow: true,
-    alwaysOnTop: true,
+    alwaysOnTop: pinned,
     fullscreenable: false,
     skipTaskbar: true,
     backgroundColor: "#0e0e0e",
@@ -792,13 +985,62 @@ function createFloatWindow(note) {
       preload: path.join(__dirname, "preload.js"),
     },
   });
-  win.setAlwaysOnTop(true, "screen-saver");
-  win.setVisibleOnAllWorkspaces(true, {
-    visibleOnFullScreen: true,
-    skipTransformProcessType: true,
+  applyCaptureProtection(win);
+  // Floats over everything, full-screen apps included, until this window's
+  // own pin button turns it off.
+  if (pinned) applyAlwaysOnTop(win);
+  const query = { id: note.id };
+  if (swap && swap.resume) {
+    query.at = String(swap.resume.at);
+    query.scroll = String(swap.resume.scroll || 0);
+    if (swap.resume.playing) query.play = "1";
+  }
+  win.loadFile("floating.html", { query });
+  win.once("ready-to-show", async () => {
+    if (!replace) return win.show();
+    // Swap only once the note is laid out at the right place, so the change
+    // of window is not visible as a flash of an empty one.
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    try {
+      await win.webContents.executeJavaScript(
+        `new Promise((done) => {
+          const t0 = Date.now();
+          (function check() {
+            if (window.floatReady || Date.now() - t0 > 1500) done(true);
+            else setTimeout(check, 15);
+          })();
+        })`,
+      );
+    } catch (e) {}
+    if (win.isDestroyed()) return;
+    if (pinned) {
+      // Draw invisibly on top of the old window, then trade places at once
+      win.showInactive();
+      await sleep(120);
+      if (win.isDestroyed()) return;
+      if (!replace.isDestroyed()) await syncFloat(replace, win);
+      await sleep(60); // let the synced text reach the screen first
+      handOver(replace, win);
+      return;
+    }
+    // Unpinning. In a full-screen app the old window simply leaves, and this
+    // one waits until you are on a desktop (see waitingFloats).
+    if (await onFullScreenSpace()) {
+      if (win.isDestroyed()) return;
+      waitingFloats.add(win);
+      win.setOpacity(1); // it is hidden, and shows as it is later
+      if (!replace.isDestroyed()) replace.destroy();
+      return;
+    }
+    // On a desktop it draws invisibly underneath the old window, then they
+    // trade places at once.
+    if (win.isDestroyed()) return;
+    win.showInactive();
+    await sleep(120);
+    if (!win.isDestroyed() && !replace.isDestroyed()) await syncFloat(replace, win);
+    await sleep(60);
+    handOver(replace, win);
   });
-  win.loadFile("floating.html", { query: { id: note.id } });
-  win.once("ready-to-show", () => win.show());
   win.webContents.on("before-input-event", (event, input) => {
     if (input.meta && input.alt && input.key.toLowerCase() === "i") {
       win.webContents.toggleDevTools();
@@ -815,7 +1057,10 @@ function createFloatWindow(note) {
   win.on("resized", remember);
   win.on("closed", () => {
     clearTimeout(saveT);
+    waitingFloats.delete(win);
+    if (floatWindows.get(note.id) !== win) return; // swapped for a new one
     floatWindows.delete(note.id);
+    floatUnpinned.delete(note.id); // the next one opens on top again
   });
   floatWindows.set(note.id, win);
 }
@@ -919,6 +1164,7 @@ ipcMain.handle("tp-realtime-secret", async (_, hint) => {
 });
 
 app.whenReady().then(() => {
+  watchForDesktop();
   if (process.platform === "darwin") {
     // Briefly hide dock to get accessory process type (for fullscreen overlay)
     // then show it again so the dock icon and running dot appear
@@ -936,6 +1182,10 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionCheckHandler((wc, permission, origin) => {
     return permission === "media" && (ownPage(origin) || ownPage(wc && wc.getURL()));
   });
+  prefs = readPrefs();
+  // Catch any window created later without going through our own helpers,
+  // so a new kind of window can't slip into a screen share.
+  app.on("browser-window-created", (_, win) => applyCaptureProtection(win));
   createWindow();
   setInterval(checkCorners, 120);
 });

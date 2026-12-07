@@ -151,6 +151,12 @@
       body.detached .corner {
         display: block;
       }
+      #corner {
+        width: 118px;
+      }
+      #pinWinBtn.on {
+        color: var(--accent, #4c8dff);
+      }
       body.detached:not(.chrome-hidden) .corner-left {
         display: none;
       }
@@ -1161,7 +1167,7 @@
       body.web #collapseWinBtn,
       body.web #closeWinBtn,
       body.web #toggleAOT,
-      body.web #ctxFloat,
+      body.web #toggleCapture,
       body.web #ctxTasks {
         display: none;
       }
@@ -1225,6 +1231,16 @@
       body.detached .tab-x-zone {
         display: none;
       }
+      /* Website only: "Read live" opens the note full screen over the app */
+      .tp-frame {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        border: 0;
+        z-index: 100000;
+        background: #0e0e0e;
+      }
     </style>
   <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="mobile-web-app-capable" content="yes" />
@@ -1272,6 +1288,7 @@
         <symbol id="i-type" viewBox="0 0 16 16"><path d="M3.500 4V3h9v1M8 3v10M6.500 13h3" /></symbol>
         <symbol id="i-mic" viewBox="0 0 16 16"><rect x="6" y="2.500" width="4" height="7" rx="2" /><path d="M3.500 7.500a4.500 4.500 0 0 0 9 0M8 12v2" /></symbol>
         <symbol id="i-cloud" viewBox="0 0 16 16"><path d="M4.500 12.500h7a3 3 0 0 0 .5-6A4 4 0 0 0 4.200 7a2.800 2.800 0 0 0 .3 5.500z" /></symbol>
+        <symbol id="i-eye-off" viewBox="0 0 16 16"><path d="M2 2l12 12M6.600 6.600a2 2 0 0 0 2.800 2.800M4.400 4.500C2.900 5.500 1.800 7 1.500 8c.8 2.200 3.400 4.500 6.500 4.500 1.300 0 2.500-.4 3.500-1M7 3.600c.3-.1.7-.1 1-.1 3.100 0 5.700 2.300 6.500 4.500-.3.800-.8 1.600-1.400 2.300" /></symbol>
       </defs>
     </svg>
 
@@ -1369,6 +1386,15 @@
         <span class="grow">Always on top</span>
         <div class="toggle-pill on" id="aotPill"></div>
       </button>
+      <button
+        class="settings-item"
+        id="toggleCapture"
+        title="Keep Notes out of screenshots, screen recordings, and text read from the accessibility tree (the text part changes on next launch)"
+      >
+        <svg class="i"><use href="#i-eye-off" /></svg>
+        <span class="grow">Hide from screen capture</span>
+        <div class="toggle-pill on" id="capturePill"></div>
+      </button>
       <button class="settings-item" id="fmtToggleBtn">
         <svg class="i"><use href="#i-type" /></svg>
         <span class="grow">Format bar</span>
@@ -1450,7 +1476,7 @@
           />
           <button id="tpKeyShow" type="button">Show</button>
         </div>
-        <p class="field-hint">
+        <p class="field-hint" id="tpKeyHint">
           Stored only on this Mac. It is never synced with your notes.
         </p>
         <label>Language you speak in</label>
@@ -1583,6 +1609,13 @@
       <div class="corner-pill">
         <button class="icon-btn" id="unhideBtn" title="Show toolbar (⌘\)">
           <svg class="i"><use id="unhideIcon" href="#i-chevron-down" /></svg>
+        </button>
+        <button
+          class="icon-btn on"
+          id="pinWinBtn"
+          title="Stay on top (on)"
+        >
+          <svg class="i"><use href="#i-pin" /></svg>
         </button>
         <button class="icon-btn" id="collapseWinBtn" title="Collapse">
           <svg class="i"><use href="#i-minus" /></svg>
@@ -2909,17 +2942,56 @@
         return { id: t.id, title: t.title, html };
       }
       function pushFloating(id) {
+        if (tpFrame && tpFrameId === id) {
+          const t = state.tabs.find((t) => t.id === id);
+          if (t && tpFrame.contentWindow)
+            tpFrame.contentWindow.postMessage(
+              { type: "tp-note", note: floatNote(t) },
+              location.origin,
+            );
+          return;
+        }
         if (!window.notesAPI || !window.notesAPI.noteUpdated) return;
         const t = state.tabs.find((t) => t.id === id);
         if (t) window.notesAPI.noteUpdated(floatNote(t));
       }
       $("ctxFloat").onclick = () => {
         hideCtx();
-        if (!window.notesAPI || !window.notesAPI.openFloating) return;
         if (ctxId === state.active) sync();
         const t = state.tabs.find((t) => t.id === ctxId);
-        if (t) window.notesAPI.openFloating(floatNote(t));
+        if (!t) return;
+        if (window.notesAPI && window.notesAPI.openFloating)
+          window.notesAPI.openFloating(floatNote(t));
+        else if (!window.notesAPI) openWebPrompter(t.id);
       };
+
+      // ── READ LIVE ON THE WEBSITE ──
+      // No floating windows in a browser: the same teleprompter page opens
+      // full screen on top of the app and reads the note from here.
+      var tpFrame = null; // var: pushFloating can run before this line
+      var tpFrameId = null;
+      function openWebPrompter(id) {
+        closeWebPrompter();
+        tpFrameId = id;
+        tpFrame = document.createElement("iframe");
+        tpFrame.className = "tp-frame";
+        tpFrame.allow = "microphone; screen-wake-lock";
+        tpFrame.src = "floating.html?id=" + encodeURIComponent(id);
+        document.body.appendChild(tpFrame);
+      }
+      function closeWebPrompter() {
+        if (tpFrame) tpFrame.remove();
+        tpFrame = null;
+        tpFrameId = null;
+      }
+      window.notesWebFloatNote = (id) => {
+        const t = state.tabs.find((t) => t.id === id);
+        return t ? floatNote(t) : null;
+      };
+      window.addEventListener("message", (e) => {
+        if (e.origin !== location.origin || !e.data) return;
+        if (e.data.type === "tp-close") closeWebPrompter();
+      });
 
       // ── NOTE TO TASKS ──
       // The note stays as it is: the tasks arrive in a new tab right after it.
@@ -3019,18 +3091,79 @@
       };
 
       // ── TELEPROMPTER SETTINGS ──
+      // On the website the key and language live in this browser's storage,
+      // under the same name the teleprompter page reads.
+      const TP_WEB_KEY = "notes-teleprompter";
+      const tpStore = window.notesAPI
+        ? window.notesAPI
+        : {
+            async getTeleprompterConfig() {
+              try {
+                return JSON.parse(localStorage.getItem(TP_WEB_KEY)) || {};
+              } catch (e) {
+                return {};
+              }
+            },
+            async setTeleprompterConfig(p) {
+              const c = await tpStore.getTeleprompterConfig();
+              localStorage.setItem(TP_WEB_KEY, JSON.stringify(Object.assign(c, p)));
+              return true;
+            },
+            async testOpenAIKey(key) {
+              // The same call that starts a voice session, so a pass here means
+              // reading live will work from this browser too.
+              try {
+                const res = await fetch(
+                  "https://api.openai.com/v1/realtime/client_secrets",
+                  {
+                    method: "POST",
+                    headers: {
+                      Authorization: "Bearer " + key,
+                      "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({
+                      session: {
+                        type: "transcription",
+                        audio: {
+                          input: {
+                            format: { type: "audio/pcm", rate: 24000 },
+                            transcription: { model: "gpt-live-transcribe" },
+                            turn_detection: null,
+                          },
+                        },
+                      },
+                    }),
+                  },
+                );
+                const json = await res.json().catch(() => ({}));
+                if (res.ok && json.value) return { ok: true };
+                return {
+                  ok: false,
+                  error:
+                    (json.error && json.error.message) || "OpenAI error " + res.status,
+                };
+              } catch (e) {
+                return { ok: false, error: "Could not reach OpenAI. Check your connection." };
+              }
+            },
+          };
+      if (!window.notesAPI) {
+        $("ctxFloat").lastChild.textContent = "Read live";
+        $("tpKeyHint").textContent =
+          "Stored only in this browser. It is never synced with your notes.";
+      }
       async function updateTpLabel() {
-        if (!window.notesAPI || !window.notesAPI.getTeleprompterConfig) {
+        if (window.notesAPI && !window.notesAPI.getTeleprompterConfig) {
           $("openTpSettings").style.display = "none";
           $("ctxFloat").style.display = "none";
           return;
         }
-        const c = await window.notesAPI.getTeleprompterConfig();
+        const c = await tpStore.getTeleprompterConfig();
         $("tpConfigLabel").textContent = c && c.openaiKey ? "Key set" : "No key";
       }
       async function openAiSettings(message) {
         $("settingsDropdown").classList.remove("show");
-        const c = (await window.notesAPI.getTeleprompterConfig()) || {};
+        const c = (await tpStore.getTeleprompterConfig()) || {};
         $("tpKeyInput").value = c.openaiKey || "";
         $("tpKeyInput").type = "password";
         $("tpKeyShow").textContent = "Show";
@@ -3062,14 +3195,14 @@
         $("tpSave").disabled = true;
         if (key) {
           show("Checking the key…", "success");
-          const r = await window.notesAPI.testOpenAIKey(key);
+          const r = await tpStore.testOpenAIKey(key);
           if (!r.ok) {
             show("That key did not work: " + r.error, "error");
             $("tpSave").disabled = false;
             return;
           }
         }
-        await window.notesAPI.setTeleprompterConfig({
+        await tpStore.setTeleprompterConfig({
           openaiKey: key,
           language: $("tpLangInput").value,
         });
@@ -3158,6 +3291,17 @@
       $("hideBtn").addEventListener("click", toggleChrome);
       $("unhideBtn").addEventListener("click", toggleChrome);
       $("closeWinBtn").addEventListener("click", () => api && api.closeWindow());
+      // Stay on top for this detached window only (on unless turned off here)
+      const showPinned = (on) => {
+        $("pinWinBtn").classList.toggle("on", !!on);
+        $("pinWinBtn").title = on
+          ? "Stay on top (on) — click to turn off for this window"
+          : "Stay on top (off) — click to turn on";
+      };
+      if (api && api.getWindowOnTop) api.getWindowOnTop().then(showPinned);
+      $("pinWinBtn").addEventListener("click", async () => {
+        if (api && api.toggleWindowOnTop) showPinned(await api.toggleWindowOnTop());
+      });
       if (api && api.onCornerPeek) {
         api.onCornerPeek((side) => {
           $("corner").classList.toggle("peek", side === "right");
@@ -3361,6 +3505,13 @@
         applyFormatBar();
       });
 
+      $("toggleCapture").addEventListener("click", async () => {
+        if (!window.notesAPI) return;
+        const on = !$("capturePill").classList.contains("on");
+        const val = await window.notesAPI.setHideFromCapture(on);
+        $("capturePill").classList.toggle("on", val);
+      });
+
       toggleAOT.addEventListener("click", async () => {
         if (window.notesAPI) {
           const newVal = await window.notesAPI.toggleAlwaysOnTop();
@@ -3433,6 +3584,8 @@
         if (window.notesAPI && !DETACHED) {
           const aot = await window.notesAPI.getAlwaysOnTop();
           aotPill.classList.toggle("on", aot);
+          const hidden = await window.notesAPI.getHideFromCapture();
+          $("capturePill").classList.toggle("on", hidden);
           const collapsed = await window.notesAPI.isCollapsed();
           if (collapsed) document.body.classList.add("collapsed");
         }

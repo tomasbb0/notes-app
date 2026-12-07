@@ -3,6 +3,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 contextBridge.exposeInMainWorld("notesAPI", {
   toggleAlwaysOnTop: () => ipcRenderer.invoke("toggle-always-on-top"),
   getAlwaysOnTop: () => ipcRenderer.invoke("get-always-on-top"),
+  getHideFromCapture: () => ipcRenderer.invoke("get-hide-from-capture"),
+  setHideFromCapture: (on) => ipcRenderer.invoke("set-hide-from-capture", on),
   collapse: () => ipcRenderer.invoke("collapse"),
   expand: () => ipcRenderer.invoke("expand"),
   isCollapsed: () => ipcRenderer.invoke("is-collapsed"),
@@ -28,6 +30,8 @@ contextBridge.exposeInMainWorld("notesAPI", {
   // Hide / show toolbars
   setChromeHidden: (hidden) => ipcRenderer.invoke("set-chrome-hidden", hidden),
   closeWindow: () => ipcRenderer.invoke("close-window"),
+  getWindowOnTop: () => ipcRenderer.invoke("win-get-on-top"),
+  toggleWindowOnTop: () => ipcRenderer.invoke("win-toggle-on-top"),
   onCornerPeek: (cb) => ipcRenderer.on("corner-peek", (_, on) => cb(on)),
 
   // Turn a note into a task list (uses the OpenAI key in the main process)

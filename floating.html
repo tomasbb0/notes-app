@@ -2,6 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Floating note</title>
     <style>
       :root {
@@ -129,9 +130,42 @@
         cursor: pointer;
         z-index: 20;
       }
-      body.top #close {
+      body.top #close,
+      body.top #pin {
         opacity: 1;
         pointer-events: auto;
+      }
+      /* Stay on top: next to the close button, lit while on */
+      #pin {
+        position: fixed;
+        top: 4px;
+        left: 25px;
+        width: 15px;
+        height: 15px;
+        border-radius: 50%;
+        border: none;
+        padding: 0;
+        background: rgba(120, 120, 120, 0.9);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.15s ease;
+        cursor: pointer;
+        z-index: 20;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      #pin.on {
+        background: rgba(255, 189, 46, 0.95);
+      }
+      #pin svg {
+        width: 9px;
+        height: 9px;
+        fill: none;
+        stroke: rgba(40, 25, 0, 0.9);
+        stroke-width: 1.6;
+        stroke-linecap: round;
+        stroke-linejoin: round;
       }
 
       #dot {
@@ -239,10 +273,67 @@
       body[data-mode="ai"] #speedGrp {
         display: none;
       }
+
+      /* Phones and tablets: no hover, so the controls stay on screen */
+      body.touch #close {
+        opacity: 1;
+        pointer-events: auto;
+        top: calc(env(safe-area-inset-top) + 10px);
+        left: 14px;
+        width: 32px;
+        height: 32px;
+        font-size: 20px;
+        line-height: 32px;
+      }
+      body.touch #pin {
+        display: none;
+      }
+      body.touch #dot {
+        top: calc(env(safe-area-inset-top) + 22px);
+        right: 18px;
+        width: 9px;
+        height: 9px;
+      }
+      body.touch #scroller {
+        padding: calc(env(safe-area-inset-top) + 52px) 20px 0 20px;
+      }
+      body.touch #spacer {
+        height: 75vh;
+      }
+      body.touch #bar {
+        transform: none;
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 10px 12px calc(env(safe-area-inset-bottom) + 10px) 12px;
+        font-size: 14px;
+      }
+      body.touch #bar button,
+      body.touch #bar select {
+        height: 38px;
+        font-size: 15px;
+        padding: 0 12px;
+        border-radius: 10px;
+      }
+      body.touch #play {
+        min-width: 56px;
+        font-size: 16px !important;
+      }
+      body.touch #speedVal {
+        font-size: 13px;
+      }
+      body.touch #heard {
+        order: 9;
+        flex-basis: 100%;
+        font-size: 13px;
+        min-height: 16px;
+      }
     </style>
   </head>
   <body data-mode="ai">
     <button id="close" class="ctl" title="Close">×</button>
+    <button id="pin" class="ctl on" title="Stay on top (on)">
+      <svg viewBox="0 0 16 16"><path d="M8 10.5V14M4.5 10.5h7L10 7V3.5h1v-1H5v1h1V7z" /></svg>
+    </button>
     <div id="dot"></div>
     <div id="scroller">
       <div id="text"></div>
@@ -270,7 +361,120 @@
 
     <script src="aligner.js"></script>
     <script>
-      const api = window.notesAPI;
+      // In the Mac app the bridge comes from preload.js. On the website (opened
+      // full screen inside the notes page) this stands in for it, and the key
+      // stays in this browser's storage.
+      const WEB = !window.notesAPI;
+      const api = window.notesAPI || makeWebApi();
+      if (matchMedia("(hover: none)").matches) document.body.classList.add("touch");
+
+      async function mintRealtimeSecret(c, hint) {
+        if (!c.openaiKey) throw new Error("No OpenAI API key set. Add it in Settings.");
+        const transcription = { model: "gpt-live-transcribe" };
+        if (c.language && c.language !== "auto") transcription.language = c.language;
+        const attempt = async (withPrompt) => {
+          const t = Object.assign({}, transcription);
+          if (withPrompt && hint) t.prompt = hint;
+          const res = await fetch("https://api.openai.com/v1/realtime/client_secrets", {
+            method: "POST",
+            headers: { Authorization: "Bearer " + c.openaiKey, "Content-Type": "application/json" },
+            body: JSON.stringify({
+              session: {
+                type: "transcription",
+                audio: {
+                  input: {
+                    format: { type: "audio/pcm", rate: 24000 },
+                    transcription: t,
+                    turn_detection: null,
+                  },
+                },
+              },
+            }),
+          });
+          const json = await res.json().catch(() => ({}));
+          if (!res.ok || !json.value) {
+            const err = new Error((json.error && json.error.message) || "OpenAI error " + res.status);
+            err.status = res.status;
+            throw err;
+          }
+          return json.value;
+        };
+        try {
+          return await attempt(true);
+        } catch (e) {
+          if (hint && e.status === 400) return attempt(false);
+          throw e;
+        }
+      }
+
+      function makeWebApi() {
+        const KEY = "notes-teleprompter";
+        const DEF = { openaiKey: "", language: "en", wpm: 130, fontSize: 22, mode: "ai" };
+        const read = () => {
+          try {
+            return Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY)) || {});
+          } catch (e) {
+            return Object.assign({}, DEF);
+          }
+        };
+        const host = window.parent !== window ? window.parent : null;
+        const noteCbs = [];
+        window.addEventListener("message", (e) => {
+          if (e.origin !== location.origin || !e.data) return;
+          if (e.data.type === "tp-note") noteCbs.forEach((cb) => cb(e.data.note));
+        });
+        return {
+          async getTeleprompterConfig() {
+            const { openaiKey, ...rest } = read();
+            return Object.assign(rest, { hasKey: !!openaiKey });
+          },
+          async setTeleprompterConfig(p) {
+            localStorage.setItem(KEY, JSON.stringify(Object.assign(read(), p || {})));
+            return true;
+          },
+          onTeleprompterConfig() {},
+          async getFloatingNote(id) {
+            try {
+              return host && host.notesWebFloatNote ? host.notesWebFloatNote(id) : null;
+            } catch (e) {
+              return null;
+            }
+          },
+          onFloatingNote(cb) {
+            noteCbs.push(cb);
+          },
+          async ensureMicrophone() {
+            return !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+          },
+          async getRealtimeSecret(hint) {
+            try {
+              return { ok: true, value: await mintRealtimeSecret(read(), String(hint || "").slice(0, 900)) };
+            } catch (e) {
+              return { ok: false, error: e.message };
+            }
+          },
+          closeFloating() {
+            if (host) host.postMessage({ type: "tp-close" }, location.origin);
+            else history.back();
+          },
+        };
+      }
+
+      // Keep a phone's screen on while it is reading along
+      let wakeLock = null;
+      async function keepAwake(on) {
+        if (!WEB) return;
+        try {
+          if (on && !wakeLock && navigator.wakeLock) {
+            wakeLock = await navigator.wakeLock.request("screen");
+            wakeLock.addEventListener("release", () => (wakeLock = null));
+          } else if (!on && wakeLock) {
+            await wakeLock.release();
+            wakeLock = null;
+          }
+        } catch (e) {}
+      }
+
       const $ = (id) => document.getElementById(id);
       const noteId = new URLSearchParams(location.search).get("id");
       const { Aligner } = window.AlignerLib;
@@ -473,16 +677,31 @@
         }, 380);
       }
 
+      // 24 kHz, 16-bit mono for OpenAI. Phones record at 44.1 or 48 kHz, so the
+      // samples are averaged down to 24 kHz here (a no-op when already at 24 kHz).
       const WORKLET = `
         class Pcm extends AudioWorkletProcessor {
-          constructor(){ super(); this.buf=new Int16Array(2400); this.n=0; }
+          constructor(o){
+            super();
+            const out=(o && o.processorOptions && o.processorOptions.rate) || sampleRate;
+            this.step=sampleRate/out; this.next=this.step; this.pos=0; this.acc=0; this.cnt=0;
+            this.buf=new Int16Array(2400); this.n=0;
+          }
+          push(v){
+            const s=Math.max(-1,Math.min(1,v));
+            this.buf[this.n++]= s<0 ? s*0x8000 : s*0x7fff;
+            if(this.n===this.buf.length){ this.port.postMessage(this.buf.buffer.slice(0)); this.n=0; }
+          }
           process(inputs){
             const ch=inputs[0] && inputs[0][0];
             if(ch){ for(let i=0;i<ch.length;i++){
-              const s=Math.max(-1,Math.min(1,ch[i]));
-              this.buf[this.n++]= s<0 ? s*0x8000 : s*0x7fff;
-              if(this.n===this.buf.length){ this.port.postMessage(this.buf.buffer.slice(0)); this.n=0; }
+              this.acc+=ch[i]; this.cnt++; this.pos++;
+              while(this.pos>=this.next){
+                this.push(this.cnt ? this.acc/this.cnt : ch[i]);
+                this.acc=0; this.cnt=0; this.next+=this.step;
+              }
             } }
+            if(this.pos>1e6){ this.next-=this.pos; this.pos=0; }
             return true;
           }
         }
@@ -498,20 +717,32 @@
 
       async function startMic() {
         if (micStream) return;
+        // Safari only lets audio start inside the tap itself, so the audio
+        // context is made before anything is awaited. On the web it runs at the
+        // device's own rate and the worklet converts to 24 kHz.
+        if (!audioCtx) audioCtx = WEB ? new AudioContext() : new AudioContext({ sampleRate: 24000 });
+        if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
         const ok = await api.ensureMicrophone();
         if (!ok)
           throw new Error(
-            "Microphone is blocked. Allow Notes in System Settings › Privacy › Microphone.",
+            WEB
+              ? "This browser can't use the microphone here."
+              : "Microphone is blocked. Allow Notes in System Settings › Privacy › Microphone.",
           );
-        micStream = await navigator.mediaDevices.getUserMedia({
-          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        });
-        audioCtx = new AudioContext({ sampleRate: 24000 });
+        try {
+          micStream = await navigator.mediaDevices.getUserMedia({
+            audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          });
+        } catch (e) {
+          if (WEB && e && e.name === "NotAllowedError")
+            throw new Error("Microphone is blocked. Allow it for this site in your browser settings.");
+          throw e;
+        }
         const url = URL.createObjectURL(new Blob([WORKLET], { type: "application/javascript" }));
         await audioCtx.audioWorklet.addModule(url);
         URL.revokeObjectURL(url);
         const src = audioCtx.createMediaStreamSource(micStream);
-        workletNode = new AudioWorkletNode(audioCtx, "pcm");
+        workletNode = new AudioWorkletNode(audioCtx, "pcm", { processorOptions: { rate: 24000 } });
         workletNode.port.onmessage = (e) => {
           if (ws && ws.readyState === 1)
             ws.send(JSON.stringify({ type: "input_audio_buffer.append", audio: b64(e.data) }));
@@ -590,6 +821,7 @@
         playing = true;
         $("play").textContent = "❚❚";
         $("play").classList.add("on");
+        keepAwake(true);
         if (cfg.mode === "auto") {
           document.body.classList.add("running");
           return;
@@ -621,6 +853,7 @@
           ws = null;
         }
         stopMic();
+        keepAwake(false);
         if (cfg.mode === "ai") said = Math.min(said, aligner.pos + 1);
       }
 
@@ -675,6 +908,17 @@
         stop();
         api.closeFloating();
       };
+      // Stay on top for this floating note only (on unless turned off here)
+      const showPinned = (on) => {
+        $("pin").classList.toggle("on", !!on);
+        $("pin").title = on
+          ? "Stay on top (on) — click to turn off for this window"
+          : "Stay on top (off) — click to turn on";
+      };
+      if (api.getWindowOnTop) api.getWindowOnTop().then(showPinned);
+      $("pin").onclick = async () => {
+        if (api.toggleWindowOnTop) showPinned(await api.toggleWindowOnTop());
+      };
 
       window.addEventListener("keydown", (e) => {
         if (e.target.tagName === "SELECT") return;
@@ -711,7 +955,7 @@
           const dx = e.screenX - drag.sx,
             dy = e.screenY - drag.sy;
           if (!drag.moved && Math.hypot(dx, dy) > 4) drag.moved = true;
-          if (drag.moved) api.moveFloating(drag.wx + dx, drag.wy + dy);
+          if (drag.moved && api.moveFloating) api.moveFloating(drag.wx + dx, drag.wy + dy);
           return;
         }
         document.body.classList.toggle("top", e.clientY <= 26);
@@ -738,8 +982,33 @@
         },
         { passive: true },
       );
+      $("scroller").addEventListener(
+        "touchmove",
+        () => {
+          userScrolledAt = Date.now();
+        },
+        { passive: true },
+      );
       window.addEventListener("resize", () => paint(true));
       window.addEventListener("beforeunload", stop);
+      window.addEventListener("pagehide", stop);
+      // A phone that locks or switches app loses the microphone: pause cleanly
+      document.addEventListener("visibilitychange", () => {
+        if (WEB && document.hidden && playing) stop();
+      });
+      if (WEB) $("pin").style.display = "none";
+
+      // Take over the exact reading position of the window this one replaces
+      window.floatSync = (s) => {
+        if (s && s.said >= 0) {
+          said = Math.min(s.said, words.length);
+          aligner.seek(Math.floor(said) - 1);
+          lastMatch = { t: 0, pos: Math.floor(said) - 1 };
+        }
+        paint(true);
+        if (s && s.target >= 0) scrollTarget = s.target;
+        $("scroller").scrollTop = s && s.scroll >= 0 ? s.scroll : scrollTarget;
+      };
 
       // ── Boot ──
       (async () => {
@@ -753,6 +1022,15 @@
           applyCfg();
         });
         renderNote((await api.getFloatingNote(noteId)) || { html: "" });
+        // Reopened by the stay-on-top pin: carry on from the same place
+        const q = new URLSearchParams(location.search);
+        const at = parseInt(q.get("at"), 10);
+        if (at > 0) jumpTo(Math.min(at, words.length));
+        // Same scroll offset as the window this one replaces, with no glide
+        const top = parseFloat(q.get("scroll"));
+        if (top >= 0) $("scroller").scrollTop = top;
+        window.floatReady = true; // text is in place: safe to swap windows
+        if (q.get("play") === "1") start();
         if (cfg.mode === "ai" && !cfg.hasKey)
           showError("Add your OpenAI key in Notes › Settings › Teleprompter.");
       })();

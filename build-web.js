@@ -22,3 +22,9 @@ html = swap(
 );
 fs.writeFileSync("docs/index.html", html);
 console.log("docs/index.html built");
+
+// "Read live" opens the teleprompter page full screen, so it ships too
+for (const f of ["floating.html", "aligner.js"]) {
+  fs.copyFileSync(f, "docs/" + f);
+  console.log("docs/" + f + " copied");
+}
