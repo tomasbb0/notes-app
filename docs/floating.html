@@ -297,12 +297,14 @@
         top: 0;
         bottom: 0;
         left: 0;
-        width: 50%;
+        width: var(--split, 50%);
         padding: calc(env(safe-area-inset-top) + 10px) 10px 10px
           calc(env(safe-area-inset-left) + 10px);
         align-items: center;
         justify-content: center;
         background: #000;
+        overflow: hidden;
+        touch-action: none;
       }
       body.split #media img {
         max-width: 100%;
@@ -310,6 +312,83 @@
         object-fit: contain;
         border-radius: 8px;
         transition: opacity 0.25s ease;
+        transform-origin: center center;
+        will-change: transform;
+        cursor: zoom-in;
+      }
+      body.split #media.zoomed img {
+        cursor: grab;
+        border-radius: 0;
+      }
+      /* Zoom buttons over the picture */
+      #zoomBar {
+        position: absolute;
+        left: calc(env(safe-area-inset-left) + 10px);
+        bottom: calc(env(safe-area-inset-bottom) + 10px);
+        display: flex;
+        gap: 4px;
+        opacity: 0;
+        transition: opacity 0.15s ease;
+        z-index: 2;
+      }
+      #media:hover #zoomBar,
+      body.touch #zoomBar {
+        opacity: 1;
+      }
+      #zoomBar button {
+        background: rgba(30, 30, 30, 0.85);
+        color: #ddd;
+        border: 0;
+        border-radius: 8px;
+        height: 30px;
+        min-width: 34px;
+        padding: 0 8px;
+        font: 600 14px -apple-system, sans-serif;
+        cursor: pointer;
+      }
+      #zReset {
+        min-width: 54px !important;
+        font-variant-numeric: tabular-nums;
+      }
+      /* The bar between picture and text: drag it left or right */
+      #divider {
+        display: none;
+      }
+      body.split #divider {
+        display: block;
+        position: fixed;
+        top: 0;
+        bottom: 0;
+        left: var(--split, 50%);
+        width: 24px;
+        transform: translateX(-50%);
+        cursor: col-resize;
+        touch-action: none;
+        z-index: 16;
+      }
+      #divider::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 11px;
+        width: 2px;
+        background: rgba(255, 255, 255, 0.1);
+      }
+      #divider::after {
+        content: "";
+        position: absolute;
+        top: 50%;
+        left: 8px;
+        width: 8px;
+        height: 44px;
+        margin-top: -22px;
+        border-radius: 4px;
+        background: rgba(255, 255, 255, 0.32);
+      }
+      #divider:hover::after,
+      #divider.drag::after {
+        background: var(--accent);
       }
       body.split #media img.fade {
         opacity: 0;
@@ -328,12 +407,12 @@
         pointer-events: none;
       }
       body.split #scroller {
-        left: 50%;
+        left: var(--split, 50%);
         padding-left: 18px;
         padding-right: calc(env(safe-area-inset-right) + 18px);
       }
       body.split #bar {
-        left: 50%;
+        left: var(--split, 50%);
       }
       body.split #text img {
         display: none;
@@ -422,7 +501,16 @@
       <svg viewBox="0 0 16 16"><path d="M8 10.5V14M4.5 10.5h7L10 7V3.5h1v-1H5v1h1V7z" /></svg>
     </button>
     <div id="dot"></div>
-    <div id="media"><img id="mediaImg" alt="" /><div id="mediaHint"></div></div>
+    <div id="media" class="ctl">
+      <img id="mediaImg" alt="" draggable="false" />
+      <div id="mediaHint"></div>
+      <div id="zoomBar">
+        <button id="zOut" title="Zoom out">−</button>
+        <button id="zReset" title="Back to fit">100%</button>
+        <button id="zIn" title="Zoom in">+</button>
+      </div>
+    </div>
+    <div id="divider" class="ctl" title="Drag to resize · double-click to reset"></div>
     <div id="scroller">
       <div id="text"></div>
       <div id="spacer"></div>
@@ -448,6 +536,7 @@
     </div>
 
     <script src="aligner.js"></script>
+    <script src="zoom.js"></script>
     <script>
       // In the Mac app the bridge comes from preload.js. On the website (opened
       // full screen inside the notes page) this stands in for it, and the key
@@ -567,7 +656,7 @@
       const noteId = new URLSearchParams(location.search).get("id");
       const { Aligner } = window.AlignerLib;
 
-      let cfg = { language: "en", wpm: 130, fontSize: 22, mode: "ai", hasKey: false };
+      let cfg = { language: "en", wpm: 130, fontSize: 22, mode: "ai", hasKey: false, split: 0.5 };
       let words = []; // word spans, in reading order
       let trailing = []; // punctuation spans grouped by the word they follow
       let aligner = new Aligner([]);
@@ -582,6 +671,7 @@
       let lastHtml = null;
       let sections = []; // { src, start }: each image and the first word below it
       let shownImg = -2; // -2: not drawn yet, -1: no picture
+      let zoomOf = {}; // picture index -> its zoom while reading this note
 
       // ── Rendering the note ──
       function sanitize(html) {
@@ -654,6 +744,7 @@
           sections.push({ src: img.getAttribute("src"), start: next ? +next.dataset.i : words.length });
         });
         shownImg = -2;
+        zoomOf = {};
         updateSplit();
         if (!words.length) {
           const e = document.createElement("div");
@@ -700,6 +791,8 @@
         // A section's picture is the one above it, never one further down:
         // text before the first image shows no picture
         if (k === shownImg) return;
+        if (shownImg >= 0) zoomOf[shownImg] = zoom.get();
+        zoom.reset();
         shownImg = k;
         const im = $("mediaImg");
         $("mediaHint").textContent =
@@ -712,12 +805,58 @@
         im.classList.add("fade");
         setTimeout(() => {
           if (shownImg !== k) return; // moved on again meanwhile
-          im.onload = () => im.classList.remove("fade");
+          im.onload = () => {
+            im.classList.remove("fade");
+            zoom.set(zoomOf[k]); // each picture keeps its own zoom
+          };
           im.onerror = () => ($("mediaHint").textContent = "This picture couldn't be loaded.");
           im.src = sections[k].src;
-          if (im.complete) im.classList.remove("fade");
+          if (im.complete) {
+            im.classList.remove("fade");
+            zoom.set(zoomOf[k]);
+          }
         }, first ? 0 : 160);
       }
+
+      // ── Zooming the picture ──
+      const zoom = window.attachZoom($("media"), $("mediaImg"), {
+        onChange: (z) => ($("zReset").textContent = Math.round(z.s * 100) + "%"),
+      });
+      $("zIn").onclick = () => zoom.zoomIn();
+      $("zOut").onclick = () => zoom.zoomOut();
+      $("zReset").onclick = () => zoom.reset();
+
+      // ── The bar between picture and text ──
+      function setSplit(r) {
+        document.documentElement.style.setProperty("--split", (r * 100).toFixed(2) + "%");
+      }
+      (() => {
+        const dv = $("divider");
+        let dragging = false;
+        dv.addEventListener("pointerdown", (e) => {
+          e.preventDefault();
+          dragging = true;
+          dv.classList.add("drag");
+          try {
+            dv.setPointerCapture(e.pointerId);
+          } catch (_) {}
+        });
+        dv.addEventListener("pointermove", (e) => {
+          if (!dragging) return;
+          cfg.split = Math.max(0.2, Math.min(0.8, e.clientX / window.innerWidth));
+          setSplit(cfg.split);
+          zoom.refresh();
+        });
+        const done = () => {
+          if (!dragging) return;
+          dragging = false;
+          dv.classList.remove("drag");
+          patch({ split: cfg.split });
+        };
+        dv.addEventListener("pointerup", done);
+        dv.addEventListener("pointercancel", done);
+        dv.addEventListener("dblclick", () => patch({ split: 0.5 }));
+      })();
 
       function paint(force) {
         const plain = cfg.mode === "off";
@@ -1022,6 +1161,7 @@
         document.documentElement.style.setProperty("--size", cfg.fontSize + "px");
         document.body.dataset.mode = cfg.mode;
         $("mode").value = cfg.mode;
+        setSplit(cfg.split > 0 ? cfg.split : 0.5);
         updateSplit();
         $("speedVal").textContent = cfg.wpm + " wpm";
         requestAnimationFrame(() => paint(true));

@@ -1239,6 +1239,67 @@
       body.detached .tab-x-zone {
         display: none;
       }
+      /* Picture viewer: tap a picture in a note to see it big and zoom */
+      .img-viewer {
+        position: fixed;
+        inset: 0;
+        z-index: 100001;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        background: rgba(0, 0, 0, 0.94);
+        overflow: hidden;
+        touch-action: none;
+        -webkit-app-region: no-drag;
+      }
+      .img-viewer.show {
+        display: flex;
+      }
+      .img-viewer img {
+        max-width: 100%;
+        max-height: 100%;
+        object-fit: contain;
+        transform-origin: center center;
+        cursor: zoom-in;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .img-viewer.zoomed img {
+        cursor: grab;
+      }
+      .img-viewer button {
+        background: rgba(40, 40, 40, 0.9);
+        color: #e6e6e6;
+        border: 0;
+        border-radius: 9px;
+        height: 34px;
+        min-width: 38px;
+        padding: 0 10px;
+        font: 600 15px -apple-system, sans-serif;
+        cursor: pointer;
+      }
+      .iv-bar {
+        position: absolute;
+        left: 50%;
+        bottom: calc(env(safe-area-inset-bottom) + 16px);
+        transform: translateX(-50%);
+        display: flex;
+        gap: 6px;
+      }
+      #ivReset {
+        min-width: 62px;
+        font-variant-numeric: tabular-nums;
+      }
+      #ivClose {
+        position: absolute;
+        top: calc(env(safe-area-inset-top) + 12px);
+        right: 14px;
+        font-size: 20px;
+      }
+      .editor img {
+        cursor: zoom-in;
+      }
+
       /* Website only: "Read live" opens the note full screen over the app */
       .tp-frame {
         position: fixed;
@@ -1452,6 +1513,17 @@
       </div>
     </div>
 
+    <!-- PICTURE VIEWER -->
+    <div class="img-viewer" id="imgViewer">
+      <img id="ivImg" alt="" draggable="false" />
+      <button id="ivClose" title="Close (Esc)">×</button>
+      <div class="iv-bar">
+        <button id="ivOut" title="Zoom out">−</button>
+        <button id="ivReset" title="Back to fit">100%</button>
+        <button id="ivIn" title="Zoom in">+</button>
+      </div>
+    </div>
+
     <!-- TELEPROMPTER SETTINGS MODAL -->
     <div class="sync-modal" id="tpModal">
       <div class="sync-modal-box">
@@ -1622,6 +1694,7 @@
       </div>
     </div>
 
+    <script src="zoom.js"></script>
     <script>
       const KEY = "notes-app-data";
       const SYNC_KEY = "notes-sync-config";
@@ -3577,6 +3650,35 @@
         insertImages(files, r);
       });
       $("editor").addEventListener("drop", () => setTimeout(fixLooseImages, 50));
+
+      // Tap a picture to see it full screen: pinch, scroll or double-tap to zoom
+      const ivZoom = window.attachZoom($("imgViewer"), $("ivImg"), {
+        onChange: (z) => ($("ivReset").textContent = Math.round(z.s * 100) + "%"),
+      });
+      function openViewer(src) {
+        $("ivImg").src = src;
+        $("imgViewer").classList.add("show");
+        ivZoom.reset();
+      }
+      function closeViewer() {
+        $("imgViewer").classList.remove("show");
+        $("ivImg").removeAttribute("src");
+      }
+      $("ivClose").onclick = closeViewer;
+      $("ivIn").onclick = () => ivZoom.zoomIn();
+      $("ivOut").onclick = () => ivZoom.zoomOut();
+      $("ivReset").onclick = () => ivZoom.reset();
+      $("editor").addEventListener("click", (e) => {
+        if (e.target.tagName !== "IMG" || !e.target.src) return;
+        e.preventDefault();
+        openViewer(e.target.src);
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && $("imgViewer").classList.contains("show")) {
+          e.stopPropagation();
+          closeViewer();
+        }
+      });
 
       $("linkCancel").addEventListener("click", () => {
         $("linkModal").classList.remove("show");
